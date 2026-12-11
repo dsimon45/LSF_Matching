@@ -1,180 +1,19 @@
 """
 LSF matching of template spectra to target spectra with non-Gaussian, wavelength dependent LSFs.
 
-Main functions
---------------
-lsf_match       : match the LSF of template spectra to a target LSF (GH series shapes, varying widths)
-                  and log rebin, ready for pPXF
+lsf_match       : convolve template spectra so their LSF matches a target LSF (GH series shapes,
+                  wavelength dependent widths). Output is on the input linear grid; log rebin it for pPXF
 lsf_match_wave  : as lsf_match, with LSF shapes and widths given as functions of wavelength
 varsmooth_hann  : Hann-window replacement for ppxf.ppxf_util.varsmooth(x, y, sig_x)
 
-Helpers to build test spectra: convolve_variable_lsf, target_spectrum
-GH-series LSF utilities: losvd, lsf_fwhm, fwhm_scale
-
+As in varsmooth, spectra have wavelength along the first axis: shape (N, ...).
 LSFs are described by Gauss-Hermite series parameters klist = [V, sigma, h3, h4, ...] in wavelength units.
+GH-series utilities are in lsf_match_util.py; functions to build mock spectra are in mock_spectra.py.
 """
 import numpy as np
 from scipy import special
-from scipy.special import factorial, factorial2
-from scipy.optimize import root_scalar
-from scipy.interpolate import CubicSpline
 
-from ppxf.ppxf import losvd_rfft
-from ppxf.ppxf_util import convolve_gauss_hermite, log_rebin, interp
-
-c = 299792.458
-fwhm_factor = 2*np.sqrt(2*np.log(2)) #approx 2.355
-
-
-def losvd_norm(pars):
-    """
-    Normalisation term of the GH series
-    """
-    herm = pars[3::2] #grab only the even moments since others are zero
-    m = (np.arange(len(herm))+2)*2
-    
-    return 1 + np.sum(herm*factorial2(m-1)/np.sqrt(factorial(m)))
-
-def losvd(v,pars):
-    """
-    GH series with parameters pars evaluated at v
-    """
-    V,sigma = pars[:2]
-    mom = len(pars)
-    n=np.arange(3,mom+1)
-    nrm = np.sqrt(special.factorial(n)*2**n)
-    coeff = np.append([1,0,0],pars[2:]/nrm)
-    y = (v-V)/sigma
-    hseries = np.polynomial.hermite.hermval(y,coeff)
-    
-    out = np.exp(-y**2/2)/(np.sqrt(2*np.pi)*sigma)*hseries
-    out = np.atleast_1d(out)
-        
-    norm = losvd_norm(pars)
-    
-    return out/norm
-    
-def lsf_fwhm(klist):
-    """
-    klist is the terms in the GH series for the LSF [V,sigma,h3,h4,...]
-    """
-    sig = klist[1]
-    v = np.linspace(-10*sig,10*sig,1001)
-    los = losvd(v,klist)
-
-    mlos = np.max(los)
-    ind = np.argmax(los)
-    vmid = v[ind]
-
-    def root(v):
-        return losvd(np.atleast_1d(v),klist)[0]-mlos/2
-
-    sol1 = root_scalar(root, bracket=[v[0], vmid], method='brentq')
-    sol2 = root_scalar(root, bracket=[vmid,  v[-1]], method='brentq')
-
-    return sol2.root - sol1.root
-
-def fwhm_scale(fwhm,klist):
-    """
-    scale GH series LSF klist so it has desired fwhm
-    """
-
-    klist_c = klist.copy()
-    fwhm1 = lsf_fwhm(klist_c)
-    
-    klist_c[1] *= fwhm/fwhm1
-
-    return klist_c
-    
-def convolve_variable_lsf(x, y, sig_x, lsf_list, xout=None, oversample=10,velscale_ratio=1,cubic=1):
-    """
-    Function to convolve a linearly spaced spectrum with a wavelength dependent LSF 
-
-    x = linearly spaced wavelength
-    y = linearly spaced spectrum
-    sig_x = wavelength dependent sigma (sigma = FWHM/2.355)
-    lsf_list = GH series coeffients for the LSF [V, sigma, h3, h4, ...]
-
-    This functions combines Varsmooth and Convolve_Gauss_hermite from the pPXF package
-    """
-    fwhm_factor = 2*np.sqrt(2*np.log(2)) #approx 2.355
-
-    n_sigs = len(np.unique(sig_x))
-    if n_sigs==1:
-        dx = np.diff(x)
-        assert np.all(np.isclose(
-            dx[0], dx)), "`x` must be uniformly spaced, when `sig_x` is a scalar"
-        n = len(x)
-        sig_max = sig_x[0]*(n - 1)/(x[-1] - x[0])
-        y_new = y.T
-    else:
-        assert len(x) == len(sig_x), "`x` and `sig_x` must have the same length"
-            
-        # Stretches spectrum to have equal sigma in the new coordinate
-        sig = sig_x/np.gradient(x)
-        sig = sig.clip(0.1)   # Clip to >=0.1 pixels
-        sig_max = np.max(sig)*oversample
-        xs = np.cumsum(sig_max/sig)
-        n = int(np.ceil(xs[-1] - xs[0]))
-        x_new = np.linspace(xs[0], xs[-1], n)
-        #y_new = interp(x_new, xs, y.T)
-        if cubic:
-            y_new = CubicSpline(xs, y.T)(x_new)
-        else:
-            y_new = interp(x_new, xs, y.T)
-
-    #Take FFT of template spectrum
-    npad = 2**int(np.ceil(np.log2(n)))
-    templates_rfft = np.fft.rfft(y_new, npad)
-
-    #Set the LSF shape to have a sigma of sig_max
-    lsf_list = fwhm_scale(sig_max*fwhm_factor,lsf_list)
-    
-    # Generate FFT of GH series
-    lvd_rfft = losvd_rfft(lsf_list, 1, lsf_list.shape, templates_rfft.shape[0],
-                          1, 0, velscale_ratio, 0)
-
-    yout = np.fft.irfft(templates_rfft*lvd_rfft[:, 0,0], npad)[..., :n]
-
-    if n_sigs != 1:
-        if xout is not None:
-            xs = np.interp(xout, x, xs)  # xs is 1-dim
-        if cubic:
-            yout = CubicSpline(x_new, yout)(xs)
-        else:
-            yout = interp(xs, x_new, yout)
-
-    return yout.T
-
-
-    
-def target_spectrum(lam,template,sigma_lsf,klist_lsf,klist_losvd,lam_range=[4800,8950],cubic=1):
-    """
-    This function generates the target spectrum from an original ideal, linearly spaced spectrum
-
-    lam = linearly spaced wavelength
-    template = linearly spaced spectrum
-    sigma_lsf = wavelength dependent sigma (sigma = FWHM/2.355)
-    klist_lsf = GH series coeffients for the LSF [V, sigma, h3, h4, ...]
-    klist_losvd = GH series coeffients for the LOSVD [V, sigma, h3, h4, ...]
-    """
-    #perform wavelength dependent convolution
-    lsf_spec = convolve_variable_lsf(lam, template, sigma_lsf, klist_lsf,oversample=10,cubic=cubic)
-
-    #log rebin
-    velscale = c*np.log(lam[-1]/lam[-2])
-    template,lam,_ = log_rebin(lam,lsf_spec,velscale=velscale)
-    lam = np.exp(lam)
-
-    #Perform GH Convolution
-    template = convolve_gauss_hermite(template, velscale, klist_losvd, template.size)
-
-    #cut to muse region
-    lam_ind = np.logical_and(lam>=lam_range[0],lam<=lam_range[1])
-    lam = lam[lam_ind]
-    template = template[lam_ind]
-    
-    return lam,template
+from lsf_match_util import fwhm_factor, lsf_fwhm
 
 
 def losvd_rfft_multi(klists, nl):
@@ -297,27 +136,14 @@ def _hann_block_convolve(lam, templates, klists_target, klists_template, block_s
     return result/norm
 
 
-def _log_rebin_cut(lam, spectra, velscale, lam_range=(4700, 9100)):
-    """
-    Log rebin spectra of shape (n, N) and cut to lam_range
-    """
-    #log rebin (ppxf wants wavelength along axis 0)
-    spectra,lam,_ = log_rebin(lam,spectra.T,velscale=velscale)
-    lam = np.exp(lam)
-    spectra = spectra.T
-
-    lam_ind = np.logical_and(lam>=lam_range[0],lam<=lam_range[1])
-
-    return lam[lam_ind], spectra[:, lam_ind]
-
-
 def nonstationary_convolve(lam, templates, klist_target, klist_template, sigma_target, sigma_template, block_size, overlap=0.5):
     """
     Convolves templates with the kernel that matches klist_template to klist_target, with the
     LSF widths varying with wavelength. Each Hann window uses the widths at its central wavelength.
 
     lam = linearly spaced template spectrum wavelength, shape (N,)
-    templates = linearly spaced template spectra, shape (N,) or (n, N)
+    templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
+                other axes index independent spectra (as in varsmooth)
     klist_target   = target LSF GH series parameters [V,sigma,h3,h4,...]
     klist_template = template LSF GH series parameters [V,sigma,h3,h4,...]
     sigma_target   = wavelength dependent sigma of the target spectrum   (sigma = FWHM/2.355)
@@ -328,8 +154,8 @@ def nonstationary_convolve(lam, templates, klist_target, klist_template, sigma_t
     Returns an array with the same shape as templates.
     """
     templates = np.asarray(templates, dtype=float)
-    single = templates.ndim == 1
-    templates = np.atleast_2d(templates)
+    assert templates.ndim >= 1 and templates.shape[0] == lam.size, "templates must have shape (len(lam), ...)"
+    spectra = templates.reshape(lam.size, -1).T  #(n, N) for the block convolution
 
     centres, _, _ = _hann_block_centres(lam.size, block_size, overlap)
 
@@ -344,34 +170,28 @@ def nonstationary_convolve(lam, templates, klist_target, klist_template, sigma_t
     klists_target[:, 1]   *= target_fwhm_vary/target_fwhm
     klists_template[:, 1] *= template_fwhm_vary/template_fwhm
 
-    result = _hann_block_convolve(lam, templates, klists_target, klists_template, block_size, overlap)
+    result = _hann_block_convolve(lam, spectra, klists_target, klists_template, block_size, overlap)
 
-    return result[0] if single else result
+    return result.T.reshape(templates.shape)
 
 
-def lsf_match(lam,templates,template_lsf_sigma,target_lsf_sigma,klist_template,klist_target,velscale=1,block=5,lam_range=(4700,9100)):
+def lsf_match(lam,templates,template_lsf_sigma,target_lsf_sigma,klist_template,klist_target,block=5):
     """
-    Main function: matches the LSF of the template spectra to that of the target, then log rebins.
+    Main function: convolves the template spectra so that their LSF matches that of the target.
 
     lam = linearly spaced template spectrum wavelength
-    templates = linearly spaced template spectra, shape (N,) or (n, N) with N = lam.size
+    templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
+                other axes index independent spectra (as in varsmooth)
     template_lsf_sigma = wavelength dependent sigma of the template spectrum (sigma = FWHM/2.355)
     target_lsf_sigma   = wavelength dependent sigma of the target spectrum   (sigma = FWHM/2.355)
     klist_template = template LSF GH series parameters [V,sigma,h3,h4,...]
     klist_target   = target LSF GH series parameters [V,sigma,h3,h4,...]
-
-    velscale = pPXF velscale = c*ln(Delta Lambda) (logarthmically binned lambda)
     block = width of the Hann window in pixels
-    lam_range = wavelength range kept after log rebinning
-    Returns lam (log-rebinned, cut) and templates with shape (lam.size,) or (n, lam.size)
+
+    Returns the matched templates on the input grid lam, with the same shape as templates.
+    For pPXF, log rebin the result (e.g. with ppxf.ppxf_util.log_rebin).
     """
-    templates = np.asarray(templates, dtype=float)
-    single = templates.ndim == 1
-
-    lsf_spec = nonstationary_convolve(lam, np.atleast_2d(templates), klist_target, klist_template, target_lsf_sigma, template_lsf_sigma, block, overlap=0.5)
-    lam, templates = _log_rebin_cut(lam, lsf_spec, velscale, lam_range)
-
-    return lam, (templates[0] if single else templates)
+    return nonstationary_convolve(lam, templates, klist_target, klist_template, target_lsf_sigma, template_lsf_sigma, block, overlap=0.5)
 
 
 def _klists_at(klist_func, waves):
@@ -394,7 +214,8 @@ def nonstationary_convolve_wave(lam, templates, klist_target, klist_template, bl
     Hann-block matching convolution with wavelength dependent LSF shapes.
 
     lam = linearly spaced template spectrum wavelength, shape (N,)
-    templates = linearly spaced template spectra, shape (N,) or (n, N)
+    templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
+                other axes index independent spectra (as in varsmooth)
     klist_target   = vectorized function waves -> target LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
     klist_template = vectorized function waves -> template LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
                      each takes an array of nwave wavelengths and returns shape (nwave, nmom) or (nmom, nwave)
@@ -406,41 +227,34 @@ def nonstationary_convolve_wave(lam, templates, klist_target, klist_template, bl
     Returns an array with the same shape as templates.
     """
     templates = np.asarray(templates, dtype=float)
-    single = templates.ndim == 1
-    templates = np.atleast_2d(templates)
+    assert templates.ndim >= 1 and templates.shape[0] == lam.size, "templates must have shape (len(lam), ...)"
+    spectra = templates.reshape(lam.size, -1).T  #(n, N) for the block convolution
 
     centres, _, _ = _hann_block_centres(lam.size, block_size, overlap)
 
     klists_target   = _klists_at(klist_target,   lam[centres])
     klists_template = _klists_at(klist_template, lam[centres])
 
-    result = _hann_block_convolve(lam, templates, klists_target, klists_template, block_size, overlap)
+    result = _hann_block_convolve(lam, spectra, klists_target, klists_template, block_size, overlap)
 
-    return result[0] if single else result
+    return result.T.reshape(templates.shape)
 
 
-def lsf_match_wave(lam,templates,klist_template,klist_target,velscale=1,block=5,lam_range=(4700,9100)):
+def lsf_match_wave(lam,templates,klist_template,klist_target,block=5):
     """
     As lsf_match, but with LSFs (shape and width) given as functions of wavelength.
 
     lam = linearly spaced template spectrum wavelength
-    templates = linearly spaced template spectra, shape (N,) or (n, N) with N = lam.size
+    templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
+                other axes index independent spectra (as in varsmooth)
     klist_template = vectorized function waves -> template LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
     klist_target   = vectorized function waves -> target LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
                      (see nonstationary_convolve_wave for the expected output shape)
-
-    velscale = pPXF velscale = c*ln(Delta Lambda) (logarthmically binned lambda)
     block = width of the Hann window in pixels
-    lam_range = wavelength range kept after log rebinning
-    Returns lam (log-rebinned, cut) and templates with shape (lam.size,) or (n, lam.size)
+
+    Returns the matched templates on the input grid lam, with the same shape as templates.
     """
-    templates = np.asarray(templates, dtype=float)
-    single = templates.ndim == 1
-
-    lsf_spec = nonstationary_convolve_wave(lam, np.atleast_2d(templates), klist_target, klist_template, block, overlap=0.5)
-    lam, templates = _log_rebin_cut(lam, lsf_spec, velscale, lam_range)
-
-    return lam, (templates[0] if single else templates)
+    return nonstationary_convolve_wave(lam, templates, klist_target, klist_template, block, overlap=0.5)
 
 
 def varsmooth_hann(x, y, sig_x, block=5):
@@ -481,7 +295,4 @@ def varsmooth_hann(x, y, sig_x, block=5):
     def klist_template(waves):
         return np.column_stack([np.zeros(waves.size), np.full(waves.size, delta_sigma)])
 
-    spectra = y.reshape(x.size, -1).T  #(n, N)
-    conv = nonstationary_convolve_wave(x, spectra, klist_target, klist_template, block_size=block)
-
-    return conv.T.reshape(y.shape)
+    return nonstationary_convolve_wave(x, y, klist_target, klist_template, block_size=block)
