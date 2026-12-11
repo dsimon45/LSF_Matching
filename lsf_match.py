@@ -1,9 +1,8 @@
 """
 LSF matching of template spectra to target spectra with non-Gaussian, wavelength dependent LSFs.
 
-lsf_match       : convolve template spectra so their LSF matches a target LSF (GH series shapes,
-                  wavelength dependent widths). Output is on the input linear grid; log rebin it for pPXF
-lsf_match_wave  : as lsf_match, with LSF shapes and widths given as functions of wavelength
+lsf_match       : convolve template spectra so their LSF matches a target LSF, with the LSF shapes and
+                  widths (GH series) given as functions of wavelength. Output is on the input linear grid
 varsmooth_hann  : Hann-window replacement for ppxf.ppxf_util.varsmooth(x, y, sig_x)
 
 As in varsmooth, spectra have wavelength along the first axis: shape (N, ...).
@@ -13,7 +12,6 @@ GH-series utilities are in lsf_match_util.py; functions to build mock spectra ar
 import numpy as np
 from scipy import special
 
-from lsf_match_util import fwhm_factor, lsf_fwhm
 
 
 def losvd_rfft_multi(klists, nl):
@@ -64,7 +62,7 @@ def optimal_convolution_fft_multi(lam, nl, klists_target, klists_template):
 
 def _hann_block_centres(N, block_size, overlap=0.5):
     """
-    Pixel centres and [i0, i1) extents of the Hann blocks used by nonstationary_convolve
+    Pixel centres and [i0, i1) extents of the Hann blocks
     """
     step = int(block_size * (1 - overlap))
     centres = np.arange(0, N, step)
@@ -84,7 +82,7 @@ def _hann_block_convolve(lam, templates, klists_target, klists_template, block_s
                                      shape (nblocks, nmom), in wavelength units
     max_bytes = approximate memory limit for the working arrays of one slab of pixels
 
-    As in nonstationary_convolve, each block uses a circular convolution of length
+    Each block uses a circular convolution of length
     npad = 2**ceil(log2(N)), and the same matching kernel is applied to the windowed templates
     and to the window (normalisation).
 
@@ -136,64 +134,6 @@ def _hann_block_convolve(lam, templates, klists_target, klists_template, block_s
     return result/norm
 
 
-def nonstationary_convolve(lam, templates, klist_target, klist_template, sigma_target, sigma_template, block_size, overlap=0.5):
-    """
-    Convolves templates with the kernel that matches klist_template to klist_target, with the
-    LSF widths varying with wavelength. Each Hann window uses the widths at its central wavelength.
-
-    lam = linearly spaced template spectrum wavelength, shape (N,)
-    templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
-                other axes index independent spectra (as in varsmooth)
-    klist_target   = target LSF GH series parameters [V,sigma,h3,h4,...]
-    klist_template = template LSF GH series parameters [V,sigma,h3,h4,...]
-    sigma_target   = wavelength dependent sigma of the target spectrum   (sigma = FWHM/2.355)
-    sigma_template = wavelength dependent sigma of the template spectrum (sigma = FWHM/2.355)
-    block_size = number of samples per Hann window
-    overlap    = fractional overlap between blocks (0.5 = 50%)
-
-    Returns an array with the same shape as templates.
-    """
-    templates = np.asarray(templates, dtype=float)
-    assert templates.ndim >= 1 and templates.shape[0] == lam.size, "templates must have shape (len(lam), ...)"
-    spectra = templates.reshape(lam.size, -1).T  #(n, N) for the block convolution
-
-    centres, _, _ = _hann_block_centres(lam.size, block_size, overlap)
-
-    target_fwhm = lsf_fwhm(klist_target)
-    template_fwhm = lsf_fwhm(klist_template)
-
-    template_fwhm_vary = fwhm_factor*np.interp(lam[centres],lam,sigma_template)
-    target_fwhm_vary   = fwhm_factor*np.interp(lam[centres],lam,sigma_target)
-
-    klists_target   = np.tile(np.asarray(klist_target,   dtype=float), (centres.size, 1))
-    klists_template = np.tile(np.asarray(klist_template, dtype=float), (centres.size, 1))
-    klists_target[:, 1]   *= target_fwhm_vary/target_fwhm
-    klists_template[:, 1] *= template_fwhm_vary/template_fwhm
-
-    result = _hann_block_convolve(lam, spectra, klists_target, klists_template, block_size, overlap)
-
-    return result.T.reshape(templates.shape)
-
-
-def lsf_match(lam,templates,template_lsf_sigma,target_lsf_sigma,klist_template,klist_target,block=5):
-    """
-    Main function: convolves the template spectra so that their LSF matches that of the target.
-
-    lam = linearly spaced template spectrum wavelength
-    templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
-                other axes index independent spectra (as in varsmooth)
-    template_lsf_sigma = wavelength dependent sigma of the template spectrum (sigma = FWHM/2.355)
-    target_lsf_sigma   = wavelength dependent sigma of the target spectrum   (sigma = FWHM/2.355)
-    klist_template = template LSF GH series parameters [V,sigma,h3,h4,...]
-    klist_target   = target LSF GH series parameters [V,sigma,h3,h4,...]
-    block = width of the Hann window in pixels
-
-    Returns the matched templates on the input grid lam, with the same shape as templates.
-    For pPXF, log rebin the result (e.g. with ppxf.ppxf_util.log_rebin).
-    """
-    return nonstationary_convolve(lam, templates, klist_target, klist_template, target_lsf_sigma, template_lsf_sigma, block, overlap=0.5)
-
-
 def _klists_at(klist_func, waves):
     """
     Evaluate a vectorized klist function at waves, returning GH parameters of shape (nwave, nmom)
@@ -209,52 +149,39 @@ def _klists_at(klist_func, waves):
     return klists
 
 
-def nonstationary_convolve_wave(lam, templates, klist_target, klist_template, block_size=5, overlap=0.5):
+def lsf_match(lam, templates, klist_template, klist_target, block=5, overlap=0.5):
     """
-    Hann-block matching convolution with wavelength dependent LSF shapes.
+    Main function: convolves the template spectra so that their LSF matches that of the target,
+    with the LSF shapes and widths free to vary with wavelength.
 
     lam = linearly spaced template spectrum wavelength, shape (N,)
     templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
                 other axes index independent spectra (as in varsmooth)
-    klist_target   = vectorized function waves -> target LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
-    klist_template = vectorized function waves -> template LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
-                     each takes an array of nwave wavelengths and returns shape (nwave, nmom) or (nmom, nwave)
-    block_size = number of samples per Hann window
-    overlap    = fractional overlap between blocks (0.5 = 50%)
+    klist_template = vectorized function waves -> template LSF GH parameters [V,sigma,h3,h4,...]
+    klist_target   = vectorized function waves -> target LSF GH parameters [V,sigma,h3,h4,...]
+                     Each takes an array of nwave wavelengths and returns shape (nwave, nmom) or (nmom, nwave),
+                     in wavelength units. Note that sigma here is the GH-series parameter, which for a
+                     non-Gaussian shape is not FWHM/2.355. For an LSF of fixed shape whose FWHM varies
+                     with wavelength, build these functions with lsf_match_util.klist_function.
+    block   = width of the Hann window in pixels
+    overlap = fractional overlap between Hann windows (0.5 = 50%)
 
-    Each function is called once, on the central wavelengths of all Hann windows, and each block
+    Each function is called once, on the central wavelengths of all Hann windows, and each window
     is convolved with the matching kernel between the two LSFs at its centre.
-    Returns an array with the same shape as templates.
+    Returns the matched templates on the input grid lam, with the same shape as templates.
     """
     templates = np.asarray(templates, dtype=float)
     assert templates.ndim >= 1 and templates.shape[0] == lam.size, "templates must have shape (len(lam), ...)"
     spectra = templates.reshape(lam.size, -1).T  #(n, N) for the block convolution
 
-    centres, _, _ = _hann_block_centres(lam.size, block_size, overlap)
+    centres, _, _ = _hann_block_centres(lam.size, block, overlap)
 
     klists_target   = _klists_at(klist_target,   lam[centres])
     klists_template = _klists_at(klist_template, lam[centres])
 
-    result = _hann_block_convolve(lam, spectra, klists_target, klists_template, block_size, overlap)
+    result = _hann_block_convolve(lam, spectra, klists_target, klists_template, block, overlap)
 
     return result.T.reshape(templates.shape)
-
-
-def lsf_match_wave(lam,templates,klist_template,klist_target,block=5):
-    """
-    As lsf_match, but with LSFs (shape and width) given as functions of wavelength.
-
-    lam = linearly spaced template spectrum wavelength
-    templates = linearly spaced template spectra, shape (N, ...): first axis along lam,
-                other axes index independent spectra (as in varsmooth)
-    klist_template = vectorized function waves -> template LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
-    klist_target   = vectorized function waves -> target LSF GH parameters [V,sigma,h3,h4,...] (wavelength units)
-                     (see nonstationary_convolve_wave for the expected output shape)
-    block = width of the Hann window in pixels
-
-    Returns the matched templates on the input grid lam, with the same shape as templates.
-    """
-    return nonstationary_convolve_wave(lam, templates, klist_target, klist_template, block, overlap=0.5)
 
 
 def varsmooth_hann(x, y, sig_x, block=5):
@@ -295,4 +222,4 @@ def varsmooth_hann(x, y, sig_x, block=5):
     def klist_template(waves):
         return np.column_stack([np.zeros(waves.size), np.full(waves.size, delta_sigma)])
 
-    return nonstationary_convolve_wave(x, y, klist_target, klist_template, block_size=block)
+    return lsf_match(x, y, klist_template, klist_target, block=block)

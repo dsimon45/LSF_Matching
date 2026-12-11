@@ -5,10 +5,9 @@ Very happy to receive comments or questions on the code.
 
 # Contents
 * `lsf_match.py` - the main functions:
-  * `lsf_match` - convolves one or many template spectra so that their LSF matches a target LSF (Gauss-Hermite LSF shapes, wavelength dependent widths). Like `varsmooth`, it only convolves: the output is on the input linear grid.
-  * `lsf_match_wave` - as `lsf_match`, but with the LSF shapes and widths given as functions of wavelength.
+  * `lsf_match` - convolves one or many template spectra so that their LSF matches a target LSF, with the LSF shapes and widths (Gauss-Hermite series) free to vary with wavelength. Like `varsmooth`, it only convolves: the output is on the input linear grid.
   * `varsmooth_hann` - a replacement for `ppxf.ppxf_util.varsmooth(x, y, sig_x)` using the same Hann-window method, for Gaussian smoothing with a wavelength dependent width.
-* `lsf_match_util.py` - utilities for Gauss-Hermite LSFs (`losvd`, `lsf_fwhm`, `fwhm_scale`) and constants (`c`, `fwhm_factor`).
+* `lsf_match_util.py` - utilities for Gauss-Hermite LSFs (`losvd`, `lsf_fwhm`, `fwhm_scale`, and `klist_function` to describe an LSF of fixed shape and varying width for `lsf_match`) and constants (`c`, `fwhm_factor`).
 * `mock_spectra.py` - functions to build mock template and target spectra for testing (`convolve_variable_lsf`, `target_spectrum`).
 * `examples/LSF_Matching_Example.ipynb` - matches a MARCS template with a boxy LSF to a target with a winged LSF and checks the kinematics recovered by pPXF.
 * `examples/varsmooth_vs_varsmooth_hann.ipynb` - compares `varsmooth_hann` with pPXF's `varsmooth` on the MARCS spectrum, for constant, smoothly varying and discontinuous widths.
@@ -18,6 +17,24 @@ The example notebooks import the modules from the repository root, so run them f
 
 # Usage
 The modules in the repository root (`lsf_match.py`, `lsf_match_util.py`, `mock_spectra.py`) need to be importable, e.g. by adding the repository to your Python path. Requires `numpy`, `scipy` and `ppxf`.
+
+## `lsf_match`: matching non-Gaussian LSFs
+`lsf_match` convolves template spectra so that their LSF matches the LSF of the target (e.g. galaxy) spectrum, when the LSFs are not Gaussian. Each LSF is given as a vectorized function of wavelength that returns its Gauss-Hermite parameters `[V, sigma, h3, h4, ...]` (in Angstroms) for an array of wavelengths, so both the shape and the width of each LSF can vary with wavelength. Like `varsmooth`, it only convolves: the output has the same shape as `templates` and is on the same linear wavelength grid.
+
+The most common case is an LSF with a fixed shape whose resolution varies with wavelength. `klist_function` builds the function for this from a GH series `klist` giving the shape and an array `sigma` giving the width (sigma = FWHM/2.355, in Angstroms):
+
+```python
+from lsf_match import lsf_match
+from lsf_match_util import klist_function
+
+lsf_template = klist_function(lam_lin, klist_template, sigma_template)
+lsf_target   = klist_function(lam_lin, klist_target,   sigma_target)
+
+templates_matched = lsf_match(lam_lin, templates, lsf_template, lsf_target)
+```
+`lam_lin` must be linearly sampled, and as in `varsmooth` the first axis of `templates` is wavelength, so it can be a single spectrum or an array of shape `(n_pixels, n_templates)`.
+
+To let the LSF shape change with wavelength as well, pass your own functions instead. Each should take an array of wavelengths and return an array of GH parameters of shape `(n_wavelengths, n_moments)`. Note that `sigma` in the GH parameters is the series' own width parameter, which for a non-Gaussian shape is not FWHM/2.355 (`klist_function` takes care of this conversion). See `examples/LSF_Matching_Example.ipynb` for a full example, including a pPXF fit.
 
 ## `varsmooth_hann`: drop-in replacement for pPXF's `varsmooth`
 If your LSFs are Gaussian, `varsmooth_hann` takes the same `x`, `y` and `sig_x` arguments as `ppxf.ppxf_util.varsmooth` and returns an array with the same shape as `y`, so it can replace it directly. For example, to broaden templates to the resolution of the galaxy spectrum:
@@ -34,17 +51,6 @@ For a constant `sig_x` the result agrees with `varsmooth` to rounding error; for
 * the optional `block` keyword (default 5) sets the width of the Hann windows in pixels;
 * the ends of the spectrum are treated differently, so results differ within a few kernel widths of the edges;
 * it is considerably slower.
-
-## `lsf_match`: matching non-Gaussian LSFs
-`lsf_match` convolves template spectra so that their LSF matches the LSF of the target (e.g. galaxy) spectrum, when the LSFs are not Gaussian. Each LSF is described by a Gauss-Hermite series `klist = [V, sigma, h3, h4, ...]` giving its shape, and an array `sigma` giving its wavelength dependent width (sigma = FWHM/2.355, in Angstroms). Like `varsmooth`, it only convolves: the output has the same shape as `templates` and is on the same linear wavelength grid.
-
-```python
-from lsf_match import lsf_match
-
-templates_matched = lsf_match(lam_lin, templates, sigma_template, sigma_target,
-                              klist_template, klist_target)
-```
-`lam_lin` must be linearly sampled, and as in `varsmooth` the first axis of `templates` is wavelength, so it can be a single spectrum or an array of shape `(n_pixels, n_templates)`. If the LSF shapes (not just their widths) change with wavelength, use `lsf_match_wave`, which takes functions of wavelength returning the GH parameters instead. See `examples/LSF_Matching_Example.ipynb` for a full example, including a pPXF fit.
 
 # Citation
 If you use this code in your research, please cite [Simon (2026), The Open Journal of Astrophysics](https://scixplorer.org/abs/2026OJAp....968763S/abstract), which describes the method.
