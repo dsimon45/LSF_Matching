@@ -1,5 +1,5 @@
 # Overview
-This repository provides code and example notebooks showing how to match the (non-Gaussian) LSF of a template spectrum to the LSF of a target spectrum using the algorithm described in Simon (2026).
+This repository provides code and example notebooks showing how to match the (non-Gaussian) LSF of a template spectrum to the LSF of a target spectrum using the algorithm described in [Simon (2026)](https://scixplorer.org/abs/2026OJAp....968763S/abstract).
 
 Very happy to receive comments or questions on the code.
 
@@ -33,6 +33,6 @@ templates_log, ln_lam_temp, _ = log_rebin(lam_lin, templates_matched, velscale=v
 Requires `numpy`, `scipy` and `ppxf`.
 
 # Citation
-If you use this code in your research, please cite Simon (2026), published in The Open Journal of Astrophysics, which describes the method.
+If you use this code in your research, please cite [Simon (2026), The Open Journal of Astrophysics](https://scixplorer.org/abs/2026OJAp....968763S/abstract), which describes the method.
 
 If you also use the functions in `mock_spectra.py`, please additionally cite [Cappellari (2017), MNRAS, 466, 798](https://ui.adsabs.harvard.edu/abs/2017MNRAS.466..798C), as they are built on pPXF's analytic Fourier transform of the Gauss-Hermite LOSVD from that paper.
